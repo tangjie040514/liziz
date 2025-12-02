@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>For My Friend: Interactive Christmas Tree</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #020205; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        #input-video { display: none; }
+
+        /* UI 面板 */
+        #ui-container {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(40, 40, 60, 0.4); backdrop-filter: blur(10px);
+            padding: 20px; border-radius: 15px;
+            border: 1px solid rgba(255, 255, 255, 0.1); color: white; z-index: 100; width: 240px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        }
+        h2 { margin: 0 0 15px 0; font-size: 18px; text-align: center; letter-spacing: 1px; color: #ffdfba; }
+        .control-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 8px; font-size: 12px; opacity: 0.8; }
+
+        /* 特殊的圣诞树按钮样式 */
+        .shape-btn.tree-btn {
+            background: linear-gradient(45deg, #1a5222, #2a7a35); border: none; width: 100%; margin: 5px 0; font-weight: bold; letter-spacing: 1px;
+        }
+        .shape-btn.tree-btn:hover, .shape-btn.tree-btn.active {
+             background: linear-gradient(45deg, #2a7a35, #4fdb63); color: white;
+             box-shadow: 0 0 15px #4fdb63ba;
+        }
+
+        .shape-btn {
+            background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #ddd; padding: 8px 5px; margin: 3px; border-radius: 6px; cursor: pointer;
+            transition: 0.3s; font-size: 12px; width: 30%; flex-grow: 1;
+        }
+        .shape-btn:hover, .shape-btn.active {
+            background: #e2b963; color: black; border-color: #e2b963;
+            box-shadow: 0 0 10px #e2b963ba;
+        }
+
+        input[type="color"] { width: 100%; height: 35px; border: none; background: none; cursor: pointer;}
+        #fullscreen-btn {
+            position: absolute; bottom: 20px; right: 20px;
+            background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: white;
+            padding: 10px; border-radius: 50%; cursor: pointer; backdrop-filter: blur(5px); width: 50px; height: 50px; font-size: 24px;
+        }
+        #status {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #e2b963; font-size: 24px; pointer-events: none; text-align: center;
+            text-shadow: 0 0 10px black;
+        }
+        #gesture-debug { font-weight: bold; color: #e2b963; transition: color 0.3s;}
+    </style>
+    <script src="https://unpkg.com/three@0.132.2/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+    <video id="input-video"></video>
+    <div id="status">🎁 正在准备惊喜...<br><span style="font-size:14px; color:#ccc">请允许摄像头权限，并确保照片已加载</span></div>
+
+    <div id="ui-container">
+        <h2>✨ 魔法相册控制器</h2>
+        <div class="control-group">
+            <button class="shape-btn tree-btn" onclick="setShape('tree')">🎄 点亮圣诞树</button>
+            <label style="margin-top:15px">其他形态</label>
+            <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                <button class="shape-btn" onclick="setShape('sphere')">球体</button>
+                <button class="shape-btn" onclick="setShape('heart')">爱心</button>
+                <button class="shape-btn" onclick="setShape('fireworks')">烟花</button>
+            </div>
+        </div>
+        <div class="control-group">
+            <label>氛围颜色 (圣诞树模式推荐金色/绿色)</label>
+            <input type="color" id="colorPicker" value="#ffdfba">
+        </label>
+        </div>
+        <div class="control-group" style="margin-top: 20px; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 15px;">
+            <label>手势互动: <span id="gesture-debug">等待检测...</span></label>
+            <div style="font-size: 11px; color: #aaa;">提示：对着摄像头张开手掌，让回忆浮现。</div>
+        </div>
+    </div>
+    <button id="fullscreen-btn" onclick="toggleFullScreen()">⛶</button>
+
+<script>
+    let camera_three, scene, renderer;
+    let particles, particlePositions, particleTargetPositions;
+    // 新增：用于存储照片精灵的数组
+    let photoSprites = []; 
+    const particleCount = 12000; // 稍微减少一点背景粒子，给照片腾出性能
+    const photoCount = 20; // 照片数量
+    let currentShape = 'sphere';
+    let handScale = 1.0; 
+    let isPhotosLoaded = false;
+
+    initThree();
+    loadPhotoSprites(); // 启动照片加载
+    initMediaPipe();
+    animate();
+
+    function initThree() {
+        scene = new THREE.Scene();
+        // 深空背景雾气
+        scene.fog = new THREE.FogExp2(0x020205, 0.0025);
+
+        camera_three = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera_three.position.z = 40;
+        camera_three.position.y = 5; // 稍微抬高相机角度看树
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        // 开启 warm 暖色调滤镜感
+        renderer.toneMapping = THREE.ReinhardToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        document.body.appendChild(renderer.domElement);
+
+        // --- 1. 背景粒子系统 (氛围光点) ---
+        const geometry = new THREE.BufferGeometry();
+        particlePositions = new Float32Array(particleCount * 3);
+        particleTargetPositions = new Float32Array(particleCount * 3);
+
+        for(let i = 0; i < particleCount * 3; i++) {
+            particlePositions[i] = (Math.random() - 0.5) * 100;
+            particleTargetPositions[i] = particlePositions[i];
+        }
+        geometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: 0.2, // 基础粒子小一点
+            color: 0xffdfba, // 默认暖金色
+            transparent: true, opacity: 0.6,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false // 优化透明渲染
+        });
+        particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+    }
+
+    // --- 2. 新增：加载照片并创建 Sprite ---
+    function loadPhotoSprites() {
+        const textureLoader = new THREE.TextureLoader();
+        let loadedCount = 0;
+
+        for (let i = 1; i <= photoCount; i++) {
+            // 假设照片在 ./photos/ 文件夹下，命名为 1.jpg, 2.jpg...
+            const path = `./photos/${i}.jpg`;
+            
+            textureLoader.load(
+                path,
+                // 加载成功的回调
+                (texture) => {
+                    const material = new THREE.SpriteMaterial({ 
+                        map: texture, 
+                        transparent: true,
+                        opacity: 0.9
+                    });
+                    const sprite = new THREE.Sprite(material);
+                    
+                    // 初始随机位置（隐藏在远处）
+                    sprite.position.set((Math.random()-0.5)*200, (Math.random()-0.5)*200, (Math.random()-0.5)*200);
+                    // 初始大小
+                    sprite.scale.set(3, 3, 1); 
+                    
+                    // 给 sprite 添加自定义属性存储目标位置
+                    sprite.userData.targetPos = new THREE.Vector3();
+                    sprite.userData.initialScale = new THREE.Vector3(3, 3, 1);
+                    sprite.userData.randomOffset = Math.random(); // 用于轻微摆动动画
+
+                    scene.add(sprite);
+                    photoSprites.push(sprite);
+                    loadedCount++;
+
+                    if(loadedCount === photoCount) {
+                        console.log("所有照片加载完毕");
+                        isPhotosLoaded = true;
+                        // 默认先摆成球体
+                        setShape('sphere'); 
+                    }
+                },
+                undefined, // onProgress
+                (err) => {
+                    console.warn(`无法加载照片 ${path}, 请确认文件存在路径正确。`, err);
+                    // 即使加载失败也要计数，保证流程继续
+                    loadedCount++;
+                    if(loadedCount >= photoCount && photoSprites.length > 0) {
+                         isPhotosLoaded = true;
+                         setShape('sphere');
+                    }
+                }
+            );
+        }
+    }
+
+
+    // --- 3. 形状生成算法 (含新增的圣诞树) ---
+
+    function getPointOnTree(index, total) {
+        // 圣诞树算法：基于圆锥螺旋，分层结构
+        const ratio = index / total; // 0 到 1 的进程
+        const height = 40;
+        const baseRadius = 15;
+        
+        // y 从下往上分布 (-20 到 +20)
+        const y = ratio * height - height / 2; 
+        
+        // 半径随高度上升而减小，加入一些随机扰动模拟树枝
+        let radius = (1 - ratio) * baseRadius + (Math.random() - 0.5) * 2;
+        
+        // 螺旋角度，制造层次感
+        const angle = ratio * Math.PI * 2 * 15 + Math.random()*0.5; // 15圈螺旋
+
+        const x = radius * Math.cos(angle);
+        const z = radius * Math.sin(angle);
+        return { x, y, z };
+    }
+    
+    // (其他旧形状算法保持不变，为了简洁省略部分复杂性，保留核心)
+    function getPointOnSphere() {
+        const u = Math.random(), v = Math.random();
+        const theta = 2 * Math.PI * u, phi = Math.acos(2 * v - 1);
+        const r = 15 + Math.random() * 2;
+        return { x: r * Math.sin(phi) * Math.cos(theta), y: r * Math.sin(phi) * Math.sin(theta), z: r * Math.cos(phi) };
+    }
+    function getPointOnHeart() {
+         let t = Math.random() * Math.PI * 2;
+         const x = 16 * Math.pow(Math.sin(t), 3);
+         const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+         const z = (Math.random() - 0.5) * 6;
+         return { x: x*0.7, y: y*0.7, z: z };
+    }
+
+    // --- 4. 切换形状逻辑 (核心修改) ---
+    window.setShape = function(type) {
+        currentShape = type;
+        document.querySelectorAll('.shape-btn').forEach(btn => btn.classList.remove('active'));
+        event.target.classList.add('active');
+
+        // A. 更新背景粒子的目标
+        for(let i = 0; i < particleCount; i++) {
+            let p;
+            if(type === 'tree') p = getPointOnTree(i, particleCount);
+            else if(type === 'heart') p = getPointOnHeart();
+            else if(type === 'fireworks') {
+                 const ang = Math.random() * Math.PI * 2, rad = 80 + Math.random() * 50;
+                 p = { x: Math.cos(ang)*rad, y: (Math.random()-0.5)*80, z: Math.sin(ang)*rad };
+            } else p = getPointOnSphere();
+            particleTargetPositions[i*3] = p.x; particleTargetPositions[i*3+1] = p.y; particleTargetPositions[i*3+2] = p.z;
+        }
+
+        // B. 更新照片 Sprite 的目标位置 (让它们像装饰品一样挂着)
+        if (isPhotosLoaded) {
+            photoSprites.forEach((sprite, i) => {
+                let p;
+                if (type === 'tree') {
+                    // 在树上，照片要分布在表面，稍微突出一点
+                    // 我们复用 getPointOnTree，但只用前面很少的索引，让它们均匀分布在树的不同高度
+                    // 重新计算一个均匀分布的比例
+                    const ratio = i / photoCount;
+                    const height = 38; // 稍微矮一点
+                    const baseRadius = 16; // 稍微胖一点，挂在外面
+                    const y = ratio * height - height / 2; 
+                    // 让照片主要分布在树的中下部，更容易看清
+                    const adjustedY = y * 0.8 - 5; 
+
+                    let radius = (1 - (adjustedY + 20)/40) * baseRadius + 2;
+                    // 让照片在不同角度
+                    const angle = (i / photoCount) * Math.PI * 2 * 3; // 绕3圈分布
+
+                    p = { x: radius * Math.cos(angle), y: adjustedY, z: radius * Math.sin(angle) };
+
+                } else if (type === 'heart') {
+                    p = getPointOnHeart();
+                    p.z += 5; // 浮在爱心表面
+                } else {
+                    p = getPointOnSphere();
+                    p.x *= 1.2; p.y *= 1.2; p.z *= 1.2; // 浮在球体表面
+                }
+                sprite.userData.targetPos.set(p.x, p.y, p.z);
+            });
+        }
+    }
+
+    // --- 5. MediaPipe 手势 (保持不变，微调参数) ---
+    const videoElement = document.getElementById('input-video');
+    const gestureDebug = document.getElementById('gesture-debug');
+
+    function onResults(results) {
+        document.getElementById('status').style.display = 'none';
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            const thumbTip = landmarks[4];
+            const pinkyTip = landmarks[20];
+            const distance = Math.sqrt(Math.pow(thumbTip.x - pinkyTip.x, 2) + Math.pow(thumbTip.y - pinkyTip.y, 2));
+            
+            // 调整映射范围，让张开的效果更明显
+            let targetScale = (distance - 0.05) * 8; 
+            targetScale = Math.max(0.5, Math.min(3.5, targetScale)); // 扩大最大缩放倍数
+            handScale += (targetScale - handScale) * 0.1;
+
+            gestureDebug.innerText = distance > 0.2 ? "✨ 手掌张开 (显现回忆)" : "✊ 手掌握拳 (收藏)";
+            gestureDebug.style.color = distance > 0.2 ? "#4fdb63" : "#e2b963";
+        } else {
+            gestureDebug.innerText = "未检测到手，请将手放入画面";
+            gestureDebug.style.color = "#aaa";
+            handScale += (1.0 - handScale) * 0.05;
+        }
+    }
+
+    function initMediaPipe() {
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        hands.onResults(onResults);
+        const camera = new Camera(videoElement, { onFrame: async () => { await hands.send({image: videoElement}); }, width: 640, height: 480 });
+        camera.start();
+    }
+
+    // --- 6. 动画循环 (核心修改：同时更新粒子和照片) ---
+    const clock = new THREE.Clock();
+    document.getElementById('colorPicker').addEventListener('input', (e) => { particles.material.color.set(e.target.value); });
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const time = clock.getElapsedTime();
+
+        // A. 整体旋转 (圣诞树模式旋转慢一点，方便看照片)
+        let rotationSpeed = currentShape === 'tree' ? 0.05 : 0.1;
+        scene.rotation.y = time * rotationSpeed;
+
+        // B. 更新背景粒子
+        const positions = particles.geometry.attributes.position.array;
+        for(let i = 0; i < particleCount; i++) {
+            const px = i*3, py = i*3+1, pz = i*3+2;
+            // 插值移动
+            particlePositions[px] += (particleTargetPositions[px] - particlePositions[px]) * 0.04;
+            particlePositions[py] += (particleTargetPositions[py] - particlePositions[py]) * 0.04;
+            particlePositions[pz] += (particleTargetPositions[pz] - particlePositions[pz]) * 0.04;
+            
+            // 噪点和手势缩放
+            const noise = Math.sin(time * 1.5 + i) * 0.03;
+            // 在烟花模式下，手势影响更剧烈
+            const currentHandEffect = currentShape === 'fireworks' ? handScale * 1.5 : handScale;
+
+            positions[px] = (particlePositions[px] + noise) * currentHandEffect;
+            positions[py] = (particlePositions[py] + noise) * currentHandEffect;
+            positions[pz] = (particlePositions[pz] + noise) * currentHandEffect;
+        }
+        particles.geometry.attributes.position.needsUpdate = true;
+
+        // C. 更新照片 Sprites (重点)
+        if (isPhotosLoaded) {
+            photoSprites.forEach(sprite => {
+                // 1. 位置插值移动
+                sprite.position.lerp(sprite.userData.targetPos, 0.03);
+                
+                // 2. 应用手势缩放位置 (跟随整体膨胀)
+                const scaledPos = sprite.position.clone().multiplyScalar(handScale);
+                sprite.position.copy(scaledPos);
+
+                // 3. 动态调整照片大小和透明度 (核心交互体验)
+                // 手掌张开越大(handScale越大)，照片越大越清晰
+                // 基础大小 * 手势倍率 * 额外的强调倍率
+                let extraScale = handScale > 1.2 ? 1.5 : 1.0; // 张开时额外放大
+                
+                // 圣诞树模式下，照片基础尺寸更大
+                let baseSizeMult = currentShape === 'tree' ? 1.5 : 1.0;
+
+                const finalScale = sprite.userData.initialScale.x * handScale * extraScale * baseSizeMult;
+                sprite.scale.set(finalScale, finalScale, 1);
+
+                // 4. 让照片像风铃一样轻微摆动
+                const swing = Math.sin(time * 2 + sprite.userData.randomOffset * 10) * 0.1;
+                sprite.position.y += swing;
+                // Sprite 默认面向相机，我们可以稍微改变它的 z 轴旋转让它看起来有点歪
+                sprite.material.rotation = swing * 0.5;
+                
+                // 5. 透明度控制：手张开时更不透明
+                sprite.material.opacity = handScale > 1.5 ? 1.0 : 0.85;
+            });
+        }
+
+        renderer.render(scene, camera_three);
+    }
+
+    // 辅助功能
+    window.addEventListener('resize', () => {
+        camera_three.aspect = window.innerWidth / window.innerHeight;
+        camera_three.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+    window.toggleFullScreen = function() {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen(); else if (document.exitFullscreen) document.exitFullscreen();
+    }
+</script>
+</body>
+</html>
